@@ -11,3 +11,4 @@ backend/public/uploads/*
 
 # local DB backups pulled from the VPS — never commit customer data
 backups_offsite/
+backend/.ig_token_refreshed_at

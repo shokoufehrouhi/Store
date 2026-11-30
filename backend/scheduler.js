@@ -21,6 +21,7 @@ const prisma = require('./prisma/client');
 const { checkSiteStock, importSite, cleanupStaleChromeProfiles, importStatusText, claimSiteRun, SITE_RUN_STALE_MS } = require('./utils/siteSync');
 const { syncSubcategoryActiveState } = require('./utils/subcategorySync');
 const { IG_EXCLUDED_WHERE } = require('./utils/igExcluded');
+const { maybeRefreshInstagramToken } = require('./utils/instagramTokenRefresh');
 const { buildSingleProductStory, buildCollageStory } = require('./utils/storyBuilder');
 const { buildReel, buildAiReel } = require('./utils/reelBuilder');
 const { buildChatReel } = require('./utils/chatReelBuilder');
@@ -976,6 +977,9 @@ async function tick() {
     await deactivateExpiredSoldOutProducts().catch(err => console.error('[scheduler] sold-out expiry sweep failed:', err));
     await expireStaleQueuedProductPosts().catch(err => console.error('[scheduler] stale product-post expiry failed:', err));
   }
+
+  // Not awaited: a slow Instagram response must not hold up the tick.
+  if (INSTAGRAM_ENABLED) maybeRefreshInstagramToken();
 
   const nowHHMM = currentHHMM();
 
