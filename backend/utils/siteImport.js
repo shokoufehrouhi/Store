@@ -1504,7 +1504,27 @@ async function LCWaikiki(pm, site, opts = {}) {
       // size_label is VarChar(10): labels like "2 yaş (92 cm)" or
       // "19-22 (12-18 Ay)" were cut to "2 yaş (92 " — drop the "(…)" part
       // first, as Defacto's import does ("L (US L)" -> "L" too).
-      data.sizes = data.sizes.map(s => ({ ...s, size: (s.size || '').split(' (')[0].trim().slice(0, 10) }));
+      // Jeans carry waist + length ("30 (Boy 32)"): keep both as "30/32"
+      // like Koton/Mavi, instead of collapsing every length into "30".
+      data.sizes = data.sizes.map(s => {
+        const raw = (s.size || '').trim();
+        const jean = raw.match(/^(\S+)\s*\(\s*boy\s*:?\s*(\d+)\s*\)$/i);
+        const label = jean ? `${jean[1]}/${jean[2]}` : raw.split(' (')[0].trim();
+        return { ...s, size: label.slice(0, 10) };
+      });
+      // Two raw labels can collapse to the same short one (jeans listing
+      // e.g. "30 (Boy 32)" and "30 (Boy 34)", or labels cut at 10 chars) —
+      // product_sizes has @@unique([product_id, size_label]), so the whole
+      // product create failed every run ("Unique constraint failed on
+      // (product_id, size_label)", 779-regular-jean-mavi). Merge duplicates.
+      {
+        const byLabel = new Map();
+        for (const s of data.sizes) {
+          if (!s.size) continue;
+          byLabel.set(s.size, (byLabel.get(s.size) || false) || !!s.inStock);
+        }
+        data.sizes = [...byLabel].map(([size, inStock]) => ({ size, inStock }));
+      }
       // Nothing left to buy in any size — not worth importing (it would sit
       // at stock 0 without ever being tagged sold_out: found 2026-10-05,
       // 60 such Zara/Koton products). Same rule Mavi already had.
