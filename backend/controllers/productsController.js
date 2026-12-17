@@ -41,14 +41,47 @@ function mergeLiveRefs(snapshot, colorsById, sizeChartsById) {
 // product.html reads it fresh from getOne. Staging (PREVIEW_MODE) shows
 // unpublished edits as they're made, so it isn't cached.
 const LIST_CACHE_TTL_MS = 60 * 1000;
-let listCache = null; // { at, json: Promise<string> }
+let listCache = null; // { at, json: Promise<string>, slimJson: Promise<string> }
 
-function cachedProductListJson() {
-  if (listCache && Date.now() - listCache.at < LIST_CACHE_TTL_MS) return listCache.json;
-  const entry = { at: Date.now(), json: buildProductList().then(data => JSON.stringify({ success: true, data })) };
-  entry.json.catch(() => { if (listCache === entry) listCache = null; });
-  listCache = entry;
-  return entry.json;
+// The storefront grid only needs what a card and the filters read -- it opens
+// product.html for anything else. The full list was 35MB (5.2MB gzipped) for
+// ~14k products, so GET /api/products?slim=1 (opt-in, so older cached
+// frontends keep the full shape) leaves out: all media but the first image,
+// per-colour/size stock (product_inventory), the three descriptions, the size
+// chart, and the label fields of categories/subcategories (only `key` is
+// read). product.html reads everything fresh from getOne.
+function slimListProduct(p) {
+  const media = p.product_media || [];
+  const first = media.find(m => m.type === 'image') || media[0];
+  const keyOnly = (o) => (o ? { key: o.key } : o);
+  return {
+    ...p,
+    desc_fa: '', desc_en: '', desc_tr: '',
+    product_media: first ? [{ url: first.url, type: first.type, sort_order: first.sort_order }] : [],
+    product_inventory: [],
+    size_chart: undefined,
+    size_chart_id: undefined,
+    categories: keyOnly(p.categories),
+    subcategories: keyOnly(p.subcategories),
+    product_categories: (p.product_categories || []).map(pc => ({ categories: keyOnly(pc.categories), subcategories: keyOnly(pc.subcategories) })),
+  };
+}
+
+function cachedProductListJson(slim) {
+  if (!listCache || Date.now() - listCache.at >= LIST_CACHE_TTL_MS) {
+    // One DB build feeds both JSON strings; only the strings are kept.
+    const build = buildProductList();
+    const entry = {
+      at: Date.now(),
+      json: build.then(data => JSON.stringify({ success: true, data })),
+      slimJson: build.then(data => JSON.stringify({ success: true, data: data.map(slimListProduct) })),
+    };
+    const drop = () => { if (listCache === entry) listCache = null; };
+    entry.json.catch(drop);
+    entry.slimJson.catch(drop);
+    listCache = entry;
+  }
+  return slim ? listCache.slimJson : listCache.json;
 }
 
 function invalidateProductListCache() {
@@ -58,8 +91,9 @@ function invalidateProductListCache() {
 async function getAll(req, res, next) {
   try {
     const { category, subcategory, gender, tag } = req.query;
+    const slim = req.query.slim === '1';
     if (!PREVIEW_MODE && !category && !subcategory && !gender && !tag) {
-      return res.type('application/json').send(await cachedProductListJson());
+      return res.type('application/json').send(await cachedProductListJson(slim));
     }
 
     let products = await buildProductList();
@@ -76,7 +110,7 @@ async function getAll(req, res, next) {
         (p.product_categories || []).some(pc => pc.subcategories?.key === subcategory));
     }
 
-    res.json({ success: true, data: products });
+    res.json({ success: true, data: slim ? products.map(slimListProduct) : products });
   } catch (err) {
     next(err);
   }
@@ -282,4 +316,4 @@ async function remove(req, res, next) {
   }
 }
 
-module.exports = { getAll, getOne, create, update, remove, getFacebookFeed, invalidateProductListCache };
+module.exports = { slimListProduct, getAll, getOne, create, update, remove, getFacebookFeed, invalidateProductListCache };

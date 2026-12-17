@@ -5905,7 +5905,7 @@ function initIdleTimer() {
 }
 
 function reloadProducts(forceRender) {
-  fetch(API_BASE + '/products')
+  fetch(API_BASE + '/products?slim=1')
     .then(function(r) { return r.json(); })
     .then(function(data) {
       if (!data || !data.success) return;
@@ -5954,7 +5954,7 @@ document.addEventListener('DOMContentLoaded', function() {
       showProfileTab(_pTab);
       // Fetch products + categories in parallel
       Promise.all([
-        fetch(API_BASE + '/products').then(function(r) { return r.json(); }).catch(function() { return null; }),
+        fetch(API_BASE + '/products?slim=1').then(function(r) { return r.json(); }).catch(function() { return null; }),
         fetch(API_BASE + '/categories').then(function(r) { return r.json(); }).catch(function() { return null; }),
       ]).then(function(results) {
         var prodData = results[0];
@@ -6089,7 +6089,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
   Promise.all([
     fetch(API_BASE + '/categories').then(function(r) { return r.json(); }).catch(function() { return null; }),
-    fetch(API_BASE + '/products').then(function(r) { return r.json(); }).catch(function() { return null; }),
+    fetch(API_BASE + '/products?slim=1').then(function(r) { return r.json(); }).catch(function() { return null; }),
   ]).then(function(results) {
     var catData  = results[0];
     var prodData = results[1];
