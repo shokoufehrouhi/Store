@@ -9,6 +9,7 @@
 // ran the script.
 const prisma = require('../prisma/client');
 const { translateText, sleep } = require('./translate');
+const { translateNamesWithCodex, hasPersian } = require('./codexNames');
 
 const needsTranslation = (val, fallback) => !val || val === fallback;
 
@@ -23,10 +24,42 @@ async function translateField(data, key, text, lang, log) {
   try {
     const translated = await translateText(text, 'tr', lang);
     if (translated.trim() !== text.trim()) data[key] = translated;
+    translateField.failStreak = 0;
   } catch (err) {
+    translateField.failStreak = (translateField.failStreak || 0) + 1;
     log(`  [field error] ${key}: ${err.message}`);
   }
   await sleep(1200);
+}
+
+// Names go through Codex first, 25 per call (see codexNames.js): the free
+// translators were out of quota / had a dead Azure key for days. Capped per
+// run so a big backlog never holds up the scheduler's tick for long; a failed
+// Codex call (quota, not logged in) just leaves the rest for the next run.
+const CODEX_NAMES_PER_RUN = 300;
+const CODEX_BATCH = 25;
+async function translateNamesFirst(products, log) {
+  const todo = products.filter(p => p.name_tr && !hasPersian(p.name_fa)).slice(0, CODEX_NAMES_PER_RUN);
+  let done = 0;
+  for (let i = 0; i < todo.length; i += CODEX_BATCH) {
+    const batch = todo.slice(i, i + CODEX_BATCH);
+    let result;
+    try { result = await translateNamesWithCodex(batch); }
+    catch (err) { log(`[codex names] ${err.message}`); break; }
+    for (const p of batch) {
+      const r = result.get(p.id);
+      if (!r) continue;
+      const data = { name_fa: r.fa };
+      if (r.en && (!p.name_en || p.name_en === p.name_tr) && r.en !== p.name_en) data.name_en = r.en;
+      try {
+        await prisma.products.update({ where: { id: p.id }, data: { ...data, is_dirty: true, updated_at: new Date() } });
+        p.name_fa = data.name_fa; // so the per-field loop below doesn't call the free translators for it
+        if (data.name_en) p.name_en = data.name_en;
+        done++;
+      } catch (err) { log(`[codex names db error] #${p.id} ${err.message}`); }
+    }
+  }
+  return done;
 }
 
 async function backfillTranslations({ log = console.log } = {}) {
@@ -44,8 +77,14 @@ async function backfillTranslations({ log = console.log } = {}) {
     (p.desc_tr && (needsTranslation(p.desc_fa, p.desc_tr) || needsTranslation(p.desc_en, p.desc_tr)))
   );
   const result = { candidates: products.length, updated: 0, unchanged: 0 };
+  result.codexNames = await translateNamesFirst(products, log);
 
+  // The free translators fail every call once their quota is spent or the
+  // Azure key is dead -- thousands of 1.2s-spaced calls that can't succeed.
+  // Stop after a few failures in a row; the next run tries again.
+  translateField.failStreak = 0;
   for (const p of products) {
+    if ((translateField.failStreak || 0) >= 5) { log('[backfill] 5 translation failures in a row, stopping until the next run'); break; }
     // Collected per-field (not one try/catch around all four) so one failed
     // field doesn't throw away translations that already succeeded for
     // this product — partial progress still gets saved.
