@@ -617,15 +617,15 @@ async function maybeRetryRateLimitedStories() {
   }
 }
 
-// Quiet window: the server is busy recording (reels) from 02:00 to 09:00, so
-// no scheduled import/stock check may START in it (2026-12-17, user's rule).
-// A site that is already running when 02:00 arrives finishes (nothing can
+// Quiet window: the server is busy recording (reels) from 01:45 to 09:00, so
+// no scheduled import/stock check may START in it (2026-12-17, user's rule; start moved 02:00 -> 01:45 the same day).
+// A site that is already running when 01:45 arrives finishes (nothing can
 // stop an importer mid-product safely); the sites not reached yet wait for
 // the next night. Each run therefore goes oldest-last-run first, so the
 // same sites at the end of the list don't starve every night. Manual
 // "Sync Now" is not affected. A short cool-down between sites lets the CPU
 // settle (and the API answer) instead of starting the next Chrome at once.
-const SYNC_BLACKOUT_START = '02:00';
+const SYNC_BLACKOUT_START = '01:45';
 const SYNC_BLACKOUT_END = '09:00';
 const SITE_COOLDOWN_MS = 45 * 1000;
 function inSyncBlackout() {
