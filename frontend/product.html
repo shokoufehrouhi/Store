@@ -436,6 +436,27 @@ document.body.setAttribute('dir', DIR);
 var _backLbl = {fa:'بازگشت', tr:'Geri', en:'Back'};
 document.getElementById('back-txt').textContent = _backLbl[CL] || 'Geri';
 document.getElementById('back-link').href = '/?lang=' + CL;
+// Back to the list as it was (page, filters, the product's spot): straight
+// back in history when the list is the previous page, otherwise open it with
+// the state the list saved when this product was opened.
+(function() {
+  var link = document.getElementById('back-link');
+  var st = null;
+  try { st = JSON.parse(sessionStorage.getItem('mf_list_state') || 'null'); } catch (e) {}
+  if (st && st.hash) link.href = '/?lang=' + CL + st.hash;
+  link.addEventListener('click', function(e) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+    try {
+      var ref = document.referrer ? new URL(document.referrer) : null;
+      if (ref && ref.origin === location.origin && (ref.pathname === '/' || ref.pathname === '/index.html') && history.length > 1) {
+        e.preventDefault();
+        history.back();
+        return;
+      }
+    } catch (err) {}
+    if (st) { sessionStorage.setItem('mf_restore_list', '1'); }
+  });
+})();
 
 // lang label
 var _llabel = document.getElementById('site-lang-label');

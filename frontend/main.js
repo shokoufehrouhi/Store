@@ -717,6 +717,7 @@ function pollPreorderStatus() {
 // ─── Quick Add Popup ──────────────────────────────────────────────────────────
 function quickAdd(event, productId) {
   event.stopPropagation();
+  saveListState(productId);
   window.location.href = '/product.html?id=' + productId + '&lang=' + currentLang;
   return;
   var p = products.find(function(pr) { return pr.id === productId; });
@@ -1361,7 +1362,7 @@ function renderProduct(p) {
       : '';
 
   return (
-    '<div class="product-card' + (soldOut ? ' product-sold-out' : '') + '" data-category="' + p.category + '" onclick="openModal(' + p.id + ')">' +
+    '<div class="product-card' + (soldOut ? ' product-sold-out' : '') + '" data-pid="' + p.id + '" data-category="' + p.category + '" onclick="openModal(' + p.id + ')">' +
     '  <div class="product-image" ' + imgStyle + '>' +
     imgInner +
     badge +
@@ -2274,7 +2275,50 @@ function updateModalStockBadge() {
   }
 }
 
+// ─── Back from a product: same page, filters and spot in the list ───────────
+// The storefront keeps only category/gender/subcategory/page in the URL hash;
+// the rest of the list state (filters, sort, search) and the scroll position
+// are remembered here when a product is opened, and product.html's back link
+// (or the browser's back button) brings the list back exactly as it was.
+var LIST_STATE_KEY = 'mf_list_state';
+function saveListState(productId) {
+  if (window.IS_PROFILE_PAGE) return;
+  try {
+    sessionStorage.setItem(LIST_STATE_KEY, JSON.stringify({
+      hash: window.location.hash, productId: productId, scrollY: window.scrollY, at: Date.now(),
+      cat: currentCategory, gender: currentGender, sub: currentSubcategory, page: currentPage,
+      colors: currentColors, sizes: currentSizes, subFilters: currentSubcategoryFilters, brands: currentBrands,
+      hideSoldOut: currentHideSoldOut, sort: currentSort, search: currentSearch,
+    }));
+  } catch (e) {}
+}
+function restoreListStateIfReturning() {
+  var returning = sessionStorage.getItem('mf_restore_list') === '1';
+  sessionStorage.removeItem('mf_restore_list');
+  if (!returning) {
+    try { var nav = performance.getEntriesByType('navigation')[0]; returning = !!nav && nav.type === 'back_forward'; } catch (e) {}
+  }
+  if (!returning) return;
+  var st;
+  try { st = JSON.parse(sessionStorage.getItem(LIST_STATE_KEY) || 'null'); } catch (e) { st = null; }
+  if (!st || Date.now() - st.at > 6 * 60 * 60 * 1000) return;
+  currentCategory = st.cat || 'all';
+  currentGender = st.gender || 'all';
+  currentSubcategory = st.sub || null;
+  currentPage = st.page > 0 ? st.page : 1;
+  currentColors = st.colors || [];
+  currentSizes = st.sizes || [];
+  currentSubcategoryFilters = st.subFilters || [];
+  currentBrands = st.brands || [];
+  currentHideSoldOut = !!st.hideSoldOut;
+  currentSort = st.sort || 'newest';
+  currentSearch = st.search || '';
+  window._restoreProductId = st.productId;
+  window._restoreScrollY = st.scrollY;
+}
+
 function openModal(productId) {
+  saveListState(productId);
   window.location.href = '/product.html?id=' + productId + '&lang=' + currentLang;
   return;
   var p = products.find(function(pr) { return pr.id === productId; });
@@ -6124,6 +6168,8 @@ document.addEventListener('DOMContentLoaded', function() {
     sessionStorage.setItem('mf_scroll', String(window.scrollY));
   });
 
+  restoreListStateIfReturning(); // back from a product page: same page/filters/scroll
+
   // First paint: the newest 24 products (from the last visit's copy at once,
   // then fresh from the server) while the full list is still downloading.
   // Only for the plain default view -- any filter/category needs the full list.
@@ -6188,10 +6234,21 @@ document.addEventListener('DOMContentLoaded', function() {
       openCheckout();
     }
 
-    // Restore scroll after render
+    // Restore scroll after render: the product we came back from (when it is
+    // on this page), otherwise the saved position
     var savedScroll = sessionStorage.getItem('mf_scroll');
+    if (savedScroll) sessionStorage.removeItem('mf_scroll');
+    if (window._restoreProductId) {
+      var _backCard = document.querySelector('.product-card[data-pid="' + window._restoreProductId + '"]');
+      window._restoreProductId = null;
+      if (_backCard) {
+        setTimeout(function() { _backCard.scrollIntoView({ block: 'center', behavior: 'instant' }); }, 80);
+        savedScroll = null;
+      } else if (window._restoreScrollY != null) {
+        savedScroll = String(window._restoreScrollY);
+      }
+    }
     if (savedScroll) {
-      sessionStorage.removeItem('mf_scroll');
       setTimeout(function() { window.scrollTo({ top: Number(savedScroll), behavior: 'instant' }); }, 80);
     }
   });
