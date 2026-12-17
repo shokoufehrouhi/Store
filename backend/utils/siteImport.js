@@ -373,8 +373,10 @@ async function saveImageFromUrl(imageUrl) {
 }
 
 async function scrapeDefactoProduct(pm, url) {
-  const page = await pm.goto(url, { waitUntil: 'networkidle2', timeout: 30000 });
-  await new Promise(r => setTimeout(r, 1500));
+  // domcontentloaded + waiting for the price block itself, instead of
+  // networkidle2 and a fixed 1.5s sleep (every product paid both).
+  const page = await pm.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.waitForFunction(() => document.querySelector('.product-detail__price')?.textContent.trim(), { timeout: 8000 }).catch(() => {});
 
   return page.evaluate(() => {
     const scripts = Array.from(document.querySelectorAll('script[type="application/ld+json"]'));
@@ -435,8 +437,13 @@ async function collectListingLinks(pm, site, listingPath) {
   let prevPageLinks = null;
   for (let pageNum = 1; pageNum <= MAX_PAGES_PER_LISTING; pageNum++) {
     const url = new URL(listingPath, site.url).href + (pageNum > 1 ? `?page=${pageNum}` : '');
-    const page = await pm.goto(url, { waitUntil: 'networkidle2', timeout: 30000 });
-    await new Promise(r => setTimeout(r, 1200));
+    const page = await pm.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    // Wait for the product links themselves (a past-the-end page never gets
+    // any, so that one just times out after 5s and ends the listing).
+    await page.waitForFunction(
+      () => Array.from(document.querySelectorAll('a[href]')).some(a => /^\/[a-z0-9-]+-\d{6,8}$/.test(a.getAttribute('href'))),
+      { timeout: 5000 }
+    ).catch(() => {});
     const pageLinks = await page.evaluate(() => {
       const hrefs = Array.from(document.querySelectorAll('a[href]'))
         .map(a => a.getAttribute('href'))
@@ -494,6 +501,7 @@ function freshByLinkKey(urls, existingKeys) {
 
 async function Defacto(pm, site, opts = {}) {
   const limit = opts.limit || 30;
+  await pm.blockHeavyAssets();
 
   // Collect each listing's links separately, then interleave them (one from
   // women's, one from men's, one from kids', repeat) rather than
@@ -534,6 +542,7 @@ async function Defacto(pm, site, opts = {}) {
   const CONCURRENCY = canParallelize ? IMPORT_CONCURRENCY : 1;
   const pms = [pm];
   if (canParallelize) for (let i = 1; i < CONCURRENCY; i++) pms.push(opts.createPageManager(opts.browser));
+  for (const p of pms) await p.blockHeavyAssets();
 
   async function processOne(workerPm, url) {
     try {

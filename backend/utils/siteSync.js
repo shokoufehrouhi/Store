@@ -15,17 +15,40 @@ const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
 // PageManager recycles the underlying page every `recycleEvery` navigations,
 // and force-recycles + retries once on a detached-frame error specifically,
 // so callers just do `await pm.goto(url, opts)` without worrying about it.
+// Images, fonts and media (plus ad/analytics trackers) are never read by the
+// scrapers that opt in via pm.blockHeavyAssets() -- image URLs come from the
+// DOM/JSON, not from the loaded bytes -- and loading them is most of the CPU
+// and network cost of a page.
+const HEAVY_TRACKER_RE = /googlesyndication|google-analytics|googletagmanager|doubleclick|useinsider\.com|mindbehind|facebook\.com\/tr|facebook\.net|clarity\.ms|hotjar|criteo|adjust\.com|appsflyer/i;
+async function applyHeavyAssetBlocking(page) {
+  if (page.__heavyBlocking) return;
+  page.__heavyBlocking = true;
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    const type = req.resourceType();
+    if (type === 'image' || type === 'font' || type === 'media' || HEAVY_TRACKER_RE.test(req.url())) req.abort().catch(() => {});
+    else req.continue().catch(() => {});
+  });
+}
+
 function createPageManager(browser, { recycleEvery = 12 } = {}) {
   let page = null;
   let navCount = 0;
+  let blockHeavy = false;
 
   async function open() {
     page = await browser.newPage();
     await page.setUserAgent(USER_AGENT);
+    if (blockHeavy) await applyHeavyAssetBlocking(page);
     navCount = 0;
   }
 
   return {
+    // Opt in (before the first goto, or any time -- the current page is updated too).
+    async blockHeavyAssets() {
+      blockHeavy = true;
+      if (page && !page.isClosed()) await applyHeavyAssetBlocking(page);
+    },
     async goto(url, opts) {
       if (!page || page.isClosed() || navCount >= recycleEvery) {
         if (page && !page.isClosed()) await page.close().catch(() => {});
@@ -61,6 +84,9 @@ async function withBrowser(fn) {
     headless: true,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
   });
+  // Lowest CPU priority for Chrome (its renderers inherit it), so a long import
+  // doesn't starve the API / website on this 4-core VPS. Best effort only.
+  try { if (browser.process()?.pid) os.setPriority(browser.process().pid, 19); } catch (_) {}
   const pm = createPageManager(browser);
   try {
     return await fn(pm, browser);

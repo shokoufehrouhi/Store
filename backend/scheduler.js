@@ -617,6 +617,34 @@ async function maybeRetryRateLimitedStories() {
   }
 }
 
+// Quiet window: the server is busy recording (reels) from 02:00 to 09:00, so
+// no scheduled import/stock check may START in it (2026-12-17, user's rule).
+// A site that is already running when 02:00 arrives finishes (nothing can
+// stop an importer mid-product safely); the sites not reached yet wait for
+// the next night. Each run therefore goes oldest-last-run first, so the
+// same sites at the end of the list don't starve every night. Manual
+// "Sync Now" is not affected. A short cool-down between sites lets the CPU
+// settle (and the API answer) instead of starting the next Chrome at once.
+const SYNC_BLACKOUT_START = '02:00';
+const SYNC_BLACKOUT_END = '09:00';
+const SITE_COOLDOWN_MS = 45 * 1000;
+function inSyncBlackout() {
+  const m = hhmmToMinutes(currentHHMM());
+  return m >= hhmmToMinutes(SYNC_BLACKOUT_START) && m < hhmmToMinutes(SYNC_BLACKOUT_END);
+}
+async function runSitesSequentially(sites, atField, runFn, label) {
+  const ts = (v) => (v ? new Date(v).getTime() : 0);
+  const ordered = [...sites].sort((a, b) => ts(a[atField]) - ts(b[atField]));
+  for (let i = 0; i < ordered.length; i++) {
+    if (inSyncBlackout()) {
+      console.log(`[scheduler] ${label}: ${SYNC_BLACKOUT_START}-${SYNC_BLACKOUT_END} quiet window reached, ${ordered.length - i} site(s) left for the next run`);
+      return;
+    }
+    await runFn(ordered[i], { scheduled: true });
+    if (i < ordered.length - 1) await new Promise(r => setTimeout(r, SITE_COOLDOWN_MS));
+  }
+}
+
 // Written when a scheduled run claims a site and replaced by the real result
 // when it ends -- so a site still showing it after a restart is the one the
 // process died on (see catchUpMissedScheduledRuns).
@@ -944,6 +972,7 @@ async function catchUpMissedRuns(kind, settings) {
   });
   let ran = 0;
   for (const site of missed) {
+    if (inSyncBlackout()) { console.log(`[scheduler] ${kind.name} catch-up: quiet window, rest waits`); break; }
     // Re-read: the regular schedule (or a Sync Now) may have done it meanwhile.
     const fresh = await prisma.sites.findUnique({ where: { id: site.id } });
     if (!fresh || !fresh.is_active || (fresh[kind.atField] && fresh[kind.atField] >= due)) continue;
@@ -1054,11 +1083,11 @@ async function tick() {
       // time instead, which is the right tradeoff for an unattended overnight
       // job — nothing is waiting on it to finish quickly.
       if (settings.import_schedule_time === nowHHMM) {
-        for (const site of sites) await runImport(site, { scheduled: true });
+        await runSitesSequentially(sites, 'last_import_at', runImport, 'import');
         await runTranslationBackfill();
       }
       if (settings.stock_check_schedule_time === nowHHMM) {
-        for (const site of sites) await runStockCheck(site, { scheduled: true });
+        await runSitesSequentially(sites, 'last_stock_check_at', runStockCheck, 'stock check');
       }
     }
   }
