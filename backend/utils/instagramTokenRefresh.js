@@ -18,6 +18,18 @@ const RETRY_AFTER_FAILURE_MS = 6 * 60 * 60 * 1000;
 let lastFailureAt = 0;
 let running = false;
 
+// pm2 keeps the environment it first started with, and dotenv never
+// overrides an already-set variable -- so after a restart the process would
+// come back with the token from the old pm2 env instead of the refreshed one
+// in .env. .env is the source of truth for this one variable: sync it into
+// process.env at load (the scheduler requires this module at boot).
+try {
+  const m = fs.readFileSync(ENV_PATH, 'utf8').match(/^INSTAGRAM_ACCESS_TOKEN=(.*)$/m);
+  if (m && m[1].trim() && m[1].trim() !== process.env.INSTAGRAM_ACCESS_TOKEN) {
+    process.env.INSTAGRAM_ACCESS_TOKEN = m[1].trim();
+  }
+} catch { /* no .env file (e.g. tests): keep whatever the environment has */ }
+
 function readLastRefresh() {
   try { return Number(fs.readFileSync(STATE_PATH, 'utf8').trim()) || 0; } catch { return 0; }
 }
