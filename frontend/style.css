@@ -5035,3 +5035,20 @@ html[dir="rtl"] .product-card .product-price { direction: rtl; }
 .hb-card[dir="ltr"] .hb-btn, .hb-card[dir="ltr"] .hb-badge { left: auto; right: 28px; }
 .hero-media.hero-banner { width: 100%; }
 @media (max-width: 768px) { .hero-media.hero-banner { flex-basis: auto; max-width: 520px; margin-inline: auto; } }
+
+
+/* ─── Product grid placeholder (shown until the product list arrives) ───── */
+.product-skeleton { pointer-events: none; cursor: default; }
+.product-skeleton .skeleton-block,
+.product-skeleton .skeleton-line {
+  background: linear-gradient(90deg, #f0f0f0 25%, #e4e4e4 37%, #f0f0f0 63%);
+  background-size: 400% 100%;
+  animation: skeleton-shimmer 1.4s ease infinite;
+}
+.product-skeleton .skeleton-line { height: 12px; border-radius: 6px; width: 85%; margin: 8px 2px 0; }
+.product-skeleton .skeleton-line--sm { width: 35%; }
+.product-skeleton .skeleton-line--price { width: 50%; }
+@keyframes skeleton-shimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
+@media (prefers-reduced-motion: reduce) {
+  .product-skeleton .skeleton-block, .product-skeleton .skeleton-line { animation: none; }
+}

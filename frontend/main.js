@@ -73,6 +73,13 @@ var currentHideSoldOut = false;
 var currentSort        = 'newest';
 var currentPage        = 1;
 var PAGE_SIZE          = 12;
+// The product list arrives after the page does (it is large). Until it has,
+// the grid shows placeholder cards instead of "no products found", and for
+// the default view the newest 24 products arrive first (productsPartial:
+// real cards, pagination hidden) while the full list is still downloading.
+var productsLoaded     = false;
+var productsPartial    = false;
+var FIRST_PAGE_KEY     = 'mf_first_page_v1'; // last first-page response, shown at once on the next visit
 var _filterBaseList    = [];
 var cart               = JSON.parse(localStorage.getItem('cart') || '[]');
 var cachedCategories   = [];
@@ -1440,6 +1447,8 @@ function fillHeroBanner(box, pool) {
 }
 
 function animateCards(grid) {
+  // the full list replacing the first-page cards: same cards, no second fade-in
+  if (window._noCardAnim) { window._noCardAnim = false; return; }
   grid.querySelectorAll('.product-card').forEach(function(card, i) {
     card.style.opacity   = '0';
     card.style.transform = 'translateY(20px)';
@@ -1847,6 +1856,7 @@ function siteSearch(val) {
 function renderPagination(totalItems) {
   var bar = document.getElementById('pagination-bar');
   if (!bar) return;
+  if (productsPartial) { bar.innerHTML = ''; return; }
   var totalPages = Math.ceil(totalItems / PAGE_SIZE);
   if (totalPages <= 1) { bar.innerHTML = ''; return; }
 
@@ -1905,9 +1915,35 @@ function goToPage(page) {
   if (productsEl) productsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
+function skeletonGridHtml() {
+  var h = '';
+  for (var i = 0; i < PAGE_SIZE; i++) {
+    h += '<div class="product-card product-skeleton" aria-hidden="true">'
+       + '<div class="product-image skeleton-block"></div>'
+       + '<div class="product-body"><div class="skeleton-line skeleton-line--sm"></div>'
+       + '<div class="skeleton-line"></div><div class="skeleton-line skeleton-line--price"></div></div>'
+       + '</div>';
+  }
+  return h;
+}
+
+// The view the first-page shortcut is valid for: everything unfiltered, newest first.
+function isDefaultProductView() {
+  return currentCategory === 'all' && !currentSubcategory && currentGender === 'all' && !currentSearch &&
+    !currentColors.length && !currentSizes.length && !currentSubcategoryFilters.length && !currentBrands.length &&
+    !currentHideSoldOut && currentSort === 'newest' && currentPage === 1;
+}
+
 function renderGrid(skipFilterBar) {
   var grid = document.getElementById('products-grid');
   var t    = TRANSLATIONS[currentLang];
+
+  if (!productsLoaded && !products.length) {
+    grid.innerHTML = skeletonGridHtml();
+    var pgBar = document.getElementById('pagination-bar');
+    if (pgBar) pgBar.innerHTML = '';
+    return;
+  }
 
   var baseList = products.filter(function(p) {
     if (currentCategory !== 'all') {
@@ -5917,6 +5953,7 @@ function reloadProducts(forceRender) {
         }));
       };
       if (forceRender || snapshot(newProducts) !== snapshot(products)) {
+        productsLoaded = true; productsPartial = false;
         products = newProducts;
         updateNavVisibility();
         renderGrid();
@@ -6087,6 +6124,30 @@ document.addEventListener('DOMContentLoaded', function() {
     sessionStorage.setItem('mf_scroll', String(window.scrollY));
   });
 
+  // First paint: the newest 24 products (from the last visit's copy at once,
+  // then fresh from the server) while the full list is still downloading.
+  // Only for the plain default view -- any filter/category needs the full list.
+  if (isDefaultProductView()) {
+    try {
+      var _cachedFirst = JSON.parse(localStorage.getItem(FIRST_PAGE_KEY) || 'null');
+      if (_cachedFirst && _cachedFirst.length && !productsLoaded) {
+        products = _cachedFirst.map(mapApiProduct);
+        productsPartial = true;
+        renderGrid(true);
+      }
+    } catch (e) {}
+    fetch(API_BASE + '/products?slim=1&first=1')
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        if (productsLoaded || !d || !d.success || !d.data || !d.data.length) return;
+        try { localStorage.setItem(FIRST_PAGE_KEY, JSON.stringify(d.data)); } catch (e) {}
+        products = d.data.map(mapApiProduct);
+        productsPartial = true;
+        renderGrid(true);
+      })
+      .catch(function() {});
+  }
+
   Promise.all([
     fetch(API_BASE + '/categories').then(function(r) { return r.json(); }).catch(function() { return null; }),
     fetch(API_BASE + '/products?slim=1').then(function(r) { return r.json(); }).catch(function() { return null; }),
@@ -6095,6 +6156,9 @@ document.addEventListener('DOMContentLoaded', function() {
     var prodData = results[1];
 
     // Products first so buildSidebar can filter by stock
+    if (productsPartial) window._noCardAnim = true;
+    productsLoaded = true;
+    productsPartial = false;
     if (prodData && prodData.success) {
       products = prodData.data.map(mapApiProduct);
       fillHeroMedia();

@@ -41,7 +41,13 @@ function mergeLiveRefs(snapshot, colorsById, sizeChartsById) {
 // product.html reads it fresh from getOne. Staging (PREVIEW_MODE) shows
 // unpublished edits as they're made, so it isn't cached.
 const LIST_CACHE_TTL_MS = 60 * 1000;
-let listCache = null; // { at, json: Promise<string>, slimJson: Promise<string> }
+let listCache = null; // { at, json, slimJson, firstJson: Promise<string> }
+
+// First paint of the storefront: the newest FIRST_PAGE_SIZE products (the
+// default "newest" sort is id descending), slim, a few KB instead of 1.3MB,
+// so the grid can show real cards while the full list is still downloading.
+const FIRST_PAGE_SIZE = 24;
+const newestFirst = (list) => list.slice().sort((a, b) => b.id - a.id).slice(0, FIRST_PAGE_SIZE);
 
 // The storefront grid only needs what a card and the filters read -- it opens
 // product.html for anything else. The full list was 35MB (5.2MB gzipped) for
@@ -67,7 +73,7 @@ function slimListProduct(p) {
   };
 }
 
-function cachedProductListJson(slim) {
+function cachedProductListJson(slim, first) {
   if (!listCache || Date.now() - listCache.at >= LIST_CACHE_TTL_MS) {
     // One DB build feeds both JSON strings; only the strings are kept.
     const build = buildProductList();
@@ -75,13 +81,15 @@ function cachedProductListJson(slim) {
       at: Date.now(),
       json: build.then(data => JSON.stringify({ success: true, data })),
       slimJson: build.then(data => JSON.stringify({ success: true, data: data.map(slimListProduct) })),
+      firstJson: build.then(data => JSON.stringify({ success: true, data: newestFirst(data).map(slimListProduct) })),
     };
     const drop = () => { if (listCache === entry) listCache = null; };
     entry.json.catch(drop);
     entry.slimJson.catch(drop);
+    entry.firstJson.catch(drop);
     listCache = entry;
   }
-  return slim ? listCache.slimJson : listCache.json;
+  return first ? listCache.firstJson : slim ? listCache.slimJson : listCache.json;
 }
 
 function invalidateProductListCache() {
@@ -91,9 +99,10 @@ function invalidateProductListCache() {
 async function getAll(req, res, next) {
   try {
     const { category, subcategory, gender, tag } = req.query;
-    const slim = req.query.slim === '1';
+    const first = req.query.first === '1'; // newest page only, always slim (see FIRST_PAGE_SIZE)
+    const slim = first || req.query.slim === '1';
     if (!PREVIEW_MODE && !category && !subcategory && !gender && !tag) {
-      return res.type('application/json').send(await cachedProductListJson(slim));
+      return res.type('application/json').send(await cachedProductListJson(slim, first));
     }
 
     let products = await buildProductList();
@@ -110,6 +119,7 @@ async function getAll(req, res, next) {
         (p.product_categories || []).some(pc => pc.subcategories?.key === subcategory));
     }
 
+    if (first) products = newestFirst(products);
     res.json({ success: true, data: slim ? products.map(slimListProduct) : products });
   } catch (err) {
     next(err);
