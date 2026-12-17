@@ -710,8 +710,9 @@ function getLifestyleSubcategoryId(slug) {
 }
 
 async function scrapeMadameCocoProduct(pm, url) {
-  const page = await pm.goto(url, { waitUntil: 'networkidle2', timeout: 30000 });
-  await new Promise(r => setTimeout(r, 1500));
+  const page = await pm.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.waitForFunction(() => document.querySelector('script[type="application/ld+json"]'), { timeout: 8000 }).catch(() => {});
+  await new Promise(r => setTimeout(r, 300)); // dataLayer prices land just after the JSON-LD
 
   return page.evaluate(() => {
     const ldBlocks = Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
@@ -773,8 +774,8 @@ async function scrapeMadameCocoProduct(pm, url) {
 // newly-rendered product links until a few rounds in a row add nothing new.
 async function collectMadameCocoListingLinks(pm, site, maxCandidates) {
   const url = new URL('indirimli-urunler/', site.url).href;
-  const page = await pm.goto(url, { waitUntil: 'networkidle2', timeout: 30000 });
-  await new Promise(r => setTimeout(r, 1500));
+  const page = await pm.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.waitForFunction(() => document.querySelector('img[alt]'), { timeout: 8000 }).catch(() => {});
 
   const links = new Set();
   let stableRounds = 0;
@@ -808,6 +809,7 @@ async function collectMadameCocoListingLinks(pm, site, maxCandidates) {
 // candidate URLs, exactly like Defacto's Kozmetik listing.
 async function MadameCoco(pm, site, opts = {}) {
   const limit = opts.limit || 30;
+  await pm.blockHeavyAssets();
   await seedLifestyleSubcategories();
   const candidateUrls = await collectMadameCocoListingLinks(pm, site, Math.max(limit * 15, 200));
 
@@ -821,6 +823,7 @@ async function MadameCoco(pm, site, opts = {}) {
   const CONCURRENCY = canParallelize ? IMPORT_CONCURRENCY : 1;
   const pms = [pm];
   if (canParallelize) for (let i = 1; i < CONCURRENCY; i++) pms.push(opts.createPageManager(opts.browser));
+  for (const p of pms) await p.blockHeavyAssets();
 
   async function processOne(workerPm, url) {
     if (imported.filter(p => !p.error).length >= limit) return;
@@ -990,7 +993,7 @@ function assertNotZaraSplash(page, diag) {
 
 async function collectZaraListingLinks(pm, listingUrl) {
   const page = await pm.goto(listingUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await new Promise(r => setTimeout(r, 1500));
+  await page.waitForFunction(() => document.querySelector('a[href*="-p"][href$=".html"]') || /select your location/i.test((document.body.innerText || '').slice(0, 60)), { timeout: 6000 }).catch(() => {});
   const diag = await page.evaluate(() => ({ title: document.title, bodyTextSample: (document.body.innerText || '').slice(0, 60) }));
   assertNotZaraSplash(page, diag);
 
@@ -1004,14 +1007,24 @@ async function collectZaraListingLinks(pm, listingUrl) {
     pageLinks.forEach(h => links.add(h));
     stableRounds = links.size === before ? stableRounds + 1 : 0;
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-    await new Promise(r => setTimeout(r, 1000));
+    // Move on as soon as new products render (up to 1s), not always a full second.
+    const seen = links.size;
+    await page.waitForFunction(
+      (n) => new Set(Array.from(document.querySelectorAll('a[href]')).map(a => a.getAttribute('href')).filter(h => h && /-p\d+\.html/.test(h))).size > n,
+      { timeout: 1000, polling: 100 }, seen
+    ).catch(() => {});
   }
   return [...links];
 }
 
 async function scrapeZaraProduct(pm, url) {
   const page = await pm.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await new Promise(r => setTimeout(r, 1500));
+  // Wait for what is actually read (the product JSON-LD plus the price block,
+  // sale or not) instead of a fixed 1.5s.
+  await page.waitForFunction(() => {
+    const hasGroup = Array.from(document.querySelectorAll('script[type="application/ld+json"]')).some(s => /"ProductGroup"/.test(s.textContent));
+    return hasGroup && (document.querySelector('del') || document.querySelector('.price-current__amount'));
+  }, { timeout: 7000 }).catch(() => {});
 
   return page.evaluate(() => {
     const group = Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
@@ -1089,6 +1102,7 @@ async function scrapeZaraProduct(pm, url) {
 // of candidate URLs, same as Defacto's Kozmetik listing.
 async function Zara(pm, site, opts = {}) {
   const limit = opts.limit || 30;
+  await pm.blockHeavyAssets();
   await seedLifestyleSubcategories();
 
   const metaByUrl = new Map();
@@ -1116,6 +1130,7 @@ async function Zara(pm, site, opts = {}) {
   const CONCURRENCY = canParallelize ? IMPORT_CONCURRENCY : 1;
   const pms = [pm];
   if (canParallelize) for (let i = 1; i < CONCURRENCY; i++) pms.push(opts.createPageManager(opts.browser));
+  for (const p of pms) await p.blockHeavyAssets();
 
   async function processOne(workerPm, url) {
     if (imported.filter(p => !p.error).length >= limit) return;
