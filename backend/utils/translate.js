@@ -1,15 +1,11 @@
-// Machine translation with a fallback chain: MyMemory (free, no account
-// needed, but a 5,000-10,000 word/day quota) first, then Azure Translator
-// (F0 free tier, 2M characters/month, needs AZURE_TRANSLATOR_KEY/REGION in
-// .env) when MyMemory is exhausted or otherwise unavailable. A self-hosted
+// Machine translation at import time: MyMemory (free, no account needed, but
+// a 5,000-10,000 word/day quota). Azure Translator was removed 2026-12 (dead
+// key, 401); real translations come from Codex in translationBackfill.js. A self-hosted
 // LibreTranslate fallback was tried first but dropped — its bundled Argos
 // models were unreliable on clothing/fashion vocabulary (see project notes).
 // Used to backfill name_fa/name_en (and desc_fa/desc_en) when a product is
 // imported from a single-language site.
 const MYMEMORY_CONTACT_EMAIL = 'shokoufehrouhi@gmail.com';
-const AZURE_KEY = process.env.AZURE_TRANSLATOR_KEY;
-const AZURE_REGION = process.env.AZURE_TRANSLATOR_REGION;
-const AZURE_ENDPOINT = 'https://api.cognitive.microsofttranslator.com';
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -18,7 +14,7 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 // (retrying after a short backoff fixes it) and the daily word quota being
 // fully spent (retrying does nothing until it resets — the body says
 // "NEXT AVAILABLE IN <n> HOURS..."). Only the first is worth retrying; the
-// second should fall through to Azure instead.
+// second is thrown right away (the Turkish text is kept for the Codex backfill).
 class QuotaExhaustedError extends Error {}
 
 async function translateMyMemory(text, sourceLang, targetLang, retries = 4) {
@@ -40,44 +36,20 @@ async function translateMyMemory(text, sourceLang, targetLang, retries = 4) {
     if (data.responseStatus !== 200) throw new Error(data.responseDetails || String(data.responseStatus));
     // Can come back null/empty despite responseStatus 200 -- returned as-is,
     // that null reached a Mavi import's name_fa.slice() (2026-09-30, "Lyocell
-    // Çapraz Bağlamalı Kahverengi Bluz"). Throwing sends it to Azure instead.
+    // Çapraz Bağlamalı Kahverengi Bluz"). Throwing keeps the Turkish text for the Codex backfill.
     const translated = data.responseData?.translatedText;
     if (typeof translated !== 'string' || !translated.trim()) throw new Error('empty translation in response');
     return translated;
   }
 }
 
-async function translateAzure(text, sourceLang, targetLang) {
-  if (!AZURE_KEY || !AZURE_REGION) {
-    throw new Error('Azure Translator not configured (missing AZURE_TRANSLATOR_KEY/AZURE_TRANSLATOR_REGION)');
-  }
-  const res = await fetch(`${AZURE_ENDPOINT}/translate?api-version=3.0&from=${sourceLang}&to=${targetLang}`, {
-    method: 'POST',
-    headers: {
-      'Ocp-Apim-Subscription-Key': AZURE_KEY,
-      'Ocp-Apim-Subscription-Region': AZURE_REGION,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify([{ Text: text }]),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
-  const data = await res.json();
-  const translated = data?.[0]?.translations?.[0]?.text;
-  if (!translated) throw new Error(`no translation in response: ${JSON.stringify(data)}`);
-  return translated;
-}
 
+// MyMemory only: the Azure fallback was dropped (dead key). When it fails the
+// importer keeps the Turkish text and translationBackfill.js fills in the
+// real translation through Codex after the import round.
 async function translateText(text, sourceLang, targetLang) {
   if (!text?.trim()) return '';
-  try {
-    return await translateMyMemory(text, sourceLang, targetLang);
-  } catch (mmErr) {
-    try {
-      return await translateAzure(text, sourceLang, targetLang);
-    } catch (azureErr) {
-      throw new Error(`MyMemory failed (${mmErr.message}), Azure fallback also failed (${azureErr.message})`);
-    }
-  }
+  return translateMyMemory(text, sourceLang, targetLang);
 }
 
 module.exports = { translateText, sleep, QuotaExhaustedError };
